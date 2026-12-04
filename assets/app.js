@@ -400,7 +400,7 @@ function marketBoard(rep, { compact } = {}) {
     return quoteRow({
       title: isVix(x) ? 'VIX' : x.name,
       sub: isVix(x) ? ('恐慌指数' + (lv ? ' · ' + lv.label : '')) : x.symbol.replace('^', ''),
-      price: x.price, day: x.day, chart: x.chart, href: '', tnx: x.symbol === '^TNX', compact,
+      price: x.price, day: x.day, chart: x.chart, href: '#/s/' + encodeURIComponent(x.symbol), tnx: x.symbol === '^TNX', compact,
     });
   }).join('');
   return `<section class="alist${compact ? ' compact' : ''}"><div class="al-h"><h3>市场</h3><span class="faint">VIX 与主要指数</span></div>${rows}</section>`;
@@ -671,10 +671,10 @@ function playDebate(root) {
   return () => { clear(); io.disconnect(); };
 }
 
-function quoteHead(rep, name, tk, price, day, abs, sub) {
+function quoteHead(rep, name, tk, price, day, abs, sub, unit = 'USD') {
   return `<nav class="crumb"><a href="#/">首页</a>${svg('right')}<span>${esc(tk)}</span></nav>
     <h1 class="qn">${esc(name)}</h1>
-    <div class="qpx"><span class="num">${fmtPx(price)}</span><small>USD</small></div>
+    <div class="qpx"><span class="num">${fmtPx(price)}</span><small>${esc(unit)}</small></div>
     <div class="qchg">${pill(day, true)}<span class="num ${cls(day)}">${abs != null ? fmtAbs(abs) : ''}</span><span class="faint">今日</span></div>
     <div class="qmeta">美东 ${cnD(rep.date)} ${dparts(rep.date).wd} 收盘${sub ? ` · ${sub}` : ''} · <a href="#/about">免责声明</a></div>`;
 }
@@ -682,6 +682,8 @@ function statsHTML(rows) { return `<div class="stats">${rows.filter(Boolean).map
 
 async function pageStock(tk, anchor) {
   const idx = await loadIndex(), rep = await loadReport(), ctx = { idx, rep };
+  const ix = (rep.market && rep.market.indices || []).find(x => x.symbol === tk);
+  if (ix) return pageIndex(ctx, ix);
   const i = rep.focus.findIndex(s => s.ticker === tk), s = rep.focus[i];
   if (!s) return pageQuote(ctx, tk);
   const prev = rep.focus[(i - 1 + rep.focus.length) % rep.focus.length], next = rep.focus[(i + 1) % rep.focus.length];
@@ -719,6 +721,37 @@ async function pageStock(tk, anchor) {
   if (d) { $('#shareCons').addEventListener('click', () => shareConsensus(s, rep)); $('#saveCons').addEventListener('click', () => consensusPNG(s, rep)); }
   state.cleanup = () => { cleanChart && cleanChart(); cleanDeb && cleanDeb(); };
   if (anchor === 'debate' && d) requestAnimationFrame(() => { const pnl = d.closest('.col-r'); if (!pnl || getComputedStyle(pnl).position !== 'sticky') d.scrollIntoView({ block: 'start' }); state.keepScroll = true; });
+}
+
+function pageIndex(ctx, ix) {
+  const { rep } = ctx;
+  const tk = ix.symbol, tnx = tk === '^TNX';
+  const pc = prevClose(ix.chart);
+  const abs = pc != null ? ix.price - pc : null;
+  const v = isVix(ix) ? vixLevel(ix.price) : null;
+  const num = n => tnx ? Number(n).toFixed(2) + '%' : fmtPx(n) + ' 点';
+  const chartData = { ticker: tk, name: ix.name, price: ix.price, day: ix.day, chart: ix.chart || [], hist: [], events: [] };
+  const vals = (ix.chart || []).map(p => p[1]);
+  const range = vals.length ? [Math.min(...vals), Math.max(...vals)] : null;
+  const chg = vals.length > 1 ? (ix.price / vals[0] - 1) * 100 : null;
+  const stats = statsHTML([
+    ['收盘', num(ix.price)],
+    ['前收', pc != null ? num(pc) : '—'],
+    ['当日涨跌', `<span class="${cls(ix.day)}">${fmtPct(ix.day)}</span>`],
+    range && ['区间', num(range[0]) + ' - ' + num(range[1])],
+    chg != null && ['区间涨跌', `<span class="${cls(chg)}">${fmtPct(chg)}</span>`],
+    v && ['VIX 状态', v.label],
+    ['类型', '市场指数'],
+  ]);
+  const center = `<section class="quote fade-in">${quoteHead(rep, ix.name, tk, ix.price, ix.day, abs, '市场指数', tnx ? '%' : '点')}</section>
+    ${ix.chart && ix.chart.length ? quoteChartHTML(chartData) : ''}
+    <section class="sec"><h2 class="sh">关键数据</h2>${stats}</section>
+    ${v ? `<section class="sec"><div class="aicard"><div class="aic-h"><span class="aib">${svg('spark')}VIX</span><h2>${v.label}</h2></div><p class="para">${v.hint}。VIX 由标普 500 期权隐含波动率计算，反映市场对未来 30 天波动的预期，不等同于大盘涨跌。</p></div></section>` : ''}
+    <section class="sec"><div class="shr"><h2 class="sh">相关持仓</h2><span class="faint small">点击查看个股</span></div><div class="heat">${(rep.focus || []).map(s => heatTile(s)).join('')}</div></section>`;
+  app.innerHTML = page(ctx, { back: '#/', cur: tk, navTitle: `${esc(tk)} <span class="num ${cls(ix.day)}">${num(ix.price)}</span>`, center, right: researchHTML(rep, 'panel') });
+  const clean = ix.chart && ix.chart.length ? wireQuoteChart(chartData) : null;
+  wirePrompt(rep); wireResearch();
+  state.cleanup = () => { clean && clean(); };
 }
 
 function pageQuote(ctx, tk) {
