@@ -95,8 +95,8 @@ function md(s) {
 const md2 = s => md(s).replace(/<\/?strong>/g, '');
 const plain = s => String(s ?? '').replace(/\*\*/g, '');
 const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-const dparts = iso => { const [y, m, d] = iso.split('-').map(Number); return { y, m, d, wd: WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()] }; };
-const shortD = iso => { const p = dparts(iso); return `${p.m}/${p.d}`; };
+const dparts = iso => { const date = String(iso).split(' ')[0]; const [y, m, d] = date.split('-').map(Number); return { y, m, d, wd: WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()] }; };
+const shortD = iso => { const s = String(iso); if (s.includes(' ')) return s.slice(11, 16); const p = dparts(s); return `${p.m}/${p.d}`; };
 const cnD = iso => { const p = dparts(iso); return `${p.m}月${p.d}日`; };
 const bjDate = iso => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10); };
 const dayDiff = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
@@ -110,6 +110,11 @@ const DARK = matchMedia('(prefers-color-scheme: dark)');
 const state = { index: null, reports: {}, date: null, range: '1M' };
 async function getJSON(u) { const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error(u + ' ' + r.status); return r.json(); }
 async function loadIndex() { if (!state.index) state.index = await getJSON('data/index.json'); return state.index; }
+let indexHistoryPromise = null;
+function loadIndexHistory() {
+  if (!indexHistoryPromise) indexHistoryPromise = getJSON('data/index-history.json').catch(() => ({ symbols: {} }));
+  return indexHistoryPromise;
+}
 async function loadReport(date) {
   const idx = await loadIndex();
   date = date || state.date || idx.latest;
@@ -136,13 +141,16 @@ function spark(series, { w = 120, h = 40, base = true, fill = true } = {}) {
 /* ---------- main quote chart ---------- */
 const RANGES = [['1D', '1天'], ['5D', '5天'], ['1M', '1个月'], ['3M', '3个月'], ['6M', '6个月'], ['1Y', '1年']];
 function rangeSeries(s, k) {
-  const C = s.chart || [], Hs = s.hist || [];
+  const C = s.chart || [], Hs = s.hist || [], I = s.intraday || [];
+  if (k === '1D') return I.length > 1 ? I : null;
   if (k === '5D') return C.length >= 6 ? C.slice(-6) : null;
   if (k === '1M') return C.length >= 2 ? C : null;
-  if (k === '3M') return Hs.length > C.length ? Hs : null;
+  if (k === '3M') return Hs.length > 60 ? Hs.slice(-66) : (Hs.length > 1 && Hs.length > C.length ? Hs : null);
+  if (k === '6M') return Hs.length >= 120 ? Hs.slice(-126) : null;
+  if (k === '1Y') return Hs.length >= 240 ? Hs.slice(-252) : null;
   return null;
 }
-const RLABEL = { '5D': '近 5 个交易日', '1M': '近 1 个月', '3M': '近 3 个月' };
+const RLABEL = { '1D': '当日分时', '5D': '近 5 个交易日', '1M': '近 1 个月', '3M': '近 3 个月', '6M': '近 6 个月', '1Y': '近 1 年' };
 function mountChart(box, s) {
   const k = state.range, S = rangeSeries(s, k);
   const plot = $('.plot', box), tip = $('.tip', box), perf = $('.perf', box);
@@ -182,9 +190,9 @@ function mountChart(box, s) {
   const at = i => {
     const x = X(i), y = Y(S[i][1]);
     cx.setAttribute('x1', x); cx.setAttribute('x2', x); cx.setAttribute('opacity', 1); cd.setAttribute('cx', x); cd.setAttribute('cy', y); cd.setAttribute('opacity', 1);
-    const pv = i ? S[i - 1][1] : null, dd = pv ? (S[i][1] / pv - 1) * 100 : null, p = dparts(S[i][0]);
+    const pv = i ? S[i - 1][1] : null, dd = pv ? (S[i][1] / pv - 1) * 100 : null, p = dparts(S[i][0]), intra = String(S[i][0]).includes(' ');
     const n = evIdx.indexOf(i), ev = n >= 0 ? s.events[n] : null;
-    tip.innerHTML = `<div><b class="num">${fmtPx(S[i][1])}</b> <span class="faint">USD</span> ${dd == null ? '' : `<span class="num ${cls(dd)}">${fmtPct(dd)}</span>`}</div><div class="faint">${p.m}月${p.d}日 ${p.wd} 收盘</div>${ev ? `<div class="tev"><span class="n">${n + 1}</span>${md2(ev.label)}</div>` : ''}`;
+    tip.innerHTML = `<div><b class="num">${fmtPx(S[i][1])}</b> <span class="faint">USD</span> ${dd == null ? '' : `<span class="num ${cls(dd)}">${fmtPct(dd)}</span>`}</div><div class="faint">${p.m}月${p.d}日 ${intra ? String(S[i][0]).slice(11, 16) : p.wd + ' 收盘'}</div>${ev ? `<div class="tev"><span class="n">${n + 1}</span>${md2(ev.label)}</div>` : ''}`;
     const r = svgEl.getBoundingClientRect(), bx = box.getBoundingClientRect();
     const px = r.left - bx.left + x / W * r.width;
     tip.style.opacity = 1;
@@ -723,14 +731,18 @@ async function pageStock(tk, anchor) {
   if (anchor === 'debate' && d) requestAnimationFrame(() => { const pnl = d.closest('.col-r'); if (!pnl || getComputedStyle(pnl).position !== 'sticky') d.scrollIntoView({ block: 'start' }); state.keepScroll = true; });
 }
 
-function pageIndex(ctx, ix) {
+async function pageIndex(ctx, ix) {
   const { rep } = ctx;
+  const history = await loadIndexHistory();
+  const hsym = history.symbols && history.symbols[ix.symbol];
+  const daily = ((hsym && hsym.daily) || []).filter(p => p[0] <= rep.date);
+  const intraday = (hsym && hsym.intraday && hsym.intraday[rep.date]) || [];
   const tk = ix.symbol, tnx = tk === '^TNX';
   const pc = prevClose(ix.chart);
   const abs = pc != null ? ix.price - pc : null;
   const v = isVix(ix) ? vixLevel(ix.price) : null;
   const num = n => tnx ? Number(n).toFixed(2) + '%' : fmtPx(n) + ' 点';
-  const chartData = { ticker: tk, name: ix.name, price: ix.price, day: ix.day, chart: ix.chart || [], hist: [], events: [] };
+  const chartData = { ticker: tk, name: ix.name, price: ix.price, day: ix.day, chart: ix.chart || [], hist: daily, intraday, events: [] };
   const vals = (ix.chart || []).map(p => p[1]);
   const range = vals.length ? [Math.min(...vals), Math.max(...vals)] : null;
   const chg = vals.length > 1 ? (ix.price / vals[0] - 1) * 100 : null;
